@@ -1,0 +1,19 @@
+services:
+  utility-hub-api:
+    build: .
+    container_name: utility-hub-api
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/project/data
+      # Optional: mount YouTube cookies for bot-check evasion
+      # - ./cookies.txt:/project/cookies.txt
+      # Optional: mount GCP service account credentials for GCS endpoints
+      # - ./gcp-key.json:/project/gcp-key.json:ro
+    deploy:
+      resources:
+        limits:
+          memory: 512M

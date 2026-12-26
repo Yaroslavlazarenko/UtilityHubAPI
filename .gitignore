@@ -1,0 +1,30 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+gcp-key.json
+service-account*.json
+credentials.json
+cookies.txt
+
+# Python & virtual environments
+.venv/
+.vexp/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data (keep templates outside data/ or named *.example.*)
+data/
+*.tmp
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

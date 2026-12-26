@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+yt-dlp[default]
+curl_cffi
+httpx
+python-multipart
+google-cloud-storage
+google-auth
+elevenlabs
+websockets
+edge-tts
+langdetect

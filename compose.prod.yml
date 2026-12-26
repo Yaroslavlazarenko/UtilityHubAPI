@@ -1,0 +1,9 @@
+# Production override configuration
+# Usage: docker compose up -d (with COMPOSE_FILE=compose.prod.yml in .env)
+
+include:
+  - compose.yml
+
+services:
+  utility-hub-api:
+    restart: always

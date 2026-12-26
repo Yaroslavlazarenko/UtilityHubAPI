@@ -1,0 +1,54 @@
+{
+  "version": 2,
+  "app": "ai-web-client",
+  "name": "Live Invite Preset",
+  "isLiveInvite": true,
+  "syncManagedServices": true,
+  "selectedModelId": "gemini-smartest",
+  "titleModelId": "gemini-fastest",
+  "altModelId": "gemini-fastest",
+  "useGcsBucket": false,
+  "rawDocumentMode": false,
+  "toolsBackendUrl": "https://utils.example.com",
+  "toolsApiKey": "",
+  "mcpProxyUrl": "https://mcp-relay.example.com",
+  "mcpApiKey": "",
+  "providers": [
+    {
+      "name": "default",
+      "type": "gemini",
+      "baseUrl": "https://gateway.example.com",
+      "apiKey": "",
+      "models": "gemini-smartest,gemini-smart,gemini-fast,gemini-fastest",
+      "customHeaders": ""
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "exa",
+      "url": "https://mcp.exa.ai/mcp",
+      "type": "http",
+      "headers": {
+        "x-api-key": ""
+      },
+      "enabled": true
+    },
+    {
+      "name": "search",
+      "url": "https://search-mcp.example.com/mcp/sse",
+      "type": "sse",
+      "headers": {
+        "X-API-Key": ""
+      },
+      "enabled": true
+    }
+  ],
+  "skills": [
+    {
+      "id": "builtin-artifacts",
+      "name": "Rich HTML & Artifacts",
+      "enabled": true,
+      "builtin": true
+    }
+  ]
+}
