@@ -85,19 +85,32 @@ async def exchange_code_and_store(
     except ValueError:
         user_data = {}
 
-    tokens = token_store.load()
-    existing_refresh = (tokens.get(client_id) or {}).get("refresh_token")
-    tokens[client_id] = {
-        "access_token": token_data["access_token"],
-        "refresh_token": token_data.get("refresh_token", existing_refresh),
-        "email": user_data.get("email"),
-    }
-    token_store.save(tokens)
+    def _mutate(tokens: dict[str, Any]) -> None:
+        existing_refresh = (tokens.get(client_id) or {}).get("refresh_token")
+        tokens[client_id] = {
+            "access_token": token_data["access_token"],
+            "refresh_token": token_data.get("refresh_token", existing_refresh),
+            "email": user_data.get("email"),
+        }
+
+    token_store.update(_mutate)
     return True, ""
 
 
+def _is_revoked_token_error(status_code: int, data: dict[str, Any]) -> bool:
+    """Return True only when Google explicitly rejects the refresh token as revoked/invalid."""
+    if status_code >= 500 or status_code == 429:
+        return False
+    error_code = str(data.get("error") or "").strip().lower()
+    if error_code == "invalid_grant":
+        return True
+    if status_code == 401 and error_code not in ("temporarily_unavailable", "server_error", "rate_limit_exceeded"):
+        return True
+    return False
+
+
 async def refresh_access_token(client: httpx.AsyncClient, client_id: str) -> dict[str, Any]:
-    """Refresh and return an access token for client_id, deleting revoked entries."""
+    """Refresh and return an access token for client_id, deleting only explicitly revoked entries."""
     ensure_google_oauth_configured()
     tokens = token_store.load()
     user_data = tokens.get(client_id)
@@ -121,21 +134,26 @@ async def refresh_access_token(client: httpx.AsyncClient, client_id: str) -> dic
         raise HTTPException(status_code=502, detail="Invalid response from Google OAuth server") from exc
 
     if res.status_code >= 400 or "error" in data or "access_token" not in data:
-        tokens.pop(client_id, None)
-        token_store.save(tokens)
-        raise HTTPException(status_code=401, detail="Refresh token expired or revoked")
+        if _is_revoked_token_error(res.status_code, data):
+            token_store.update(lambda current: current.pop(client_id, None))
+            raise HTTPException(status_code=401, detail="Refresh token expired or revoked")
+        if res.status_code in (429, 503):
+            raise HTTPException(status_code=503, detail="Google OAuth service temporarily unavailable")
+        raise HTTPException(status_code=502, detail="Failed to refresh Google OAuth token")
 
-    user_data["access_token"] = data["access_token"]
-    token_store.save(tokens)
-    return {
-        "access_token": data["access_token"],
-        "email": user_data.get("email"),
-    }
+    def _mutate(current: dict[str, Any]) -> dict[str, Any]:
+        entry = current.get(client_id)
+        if not isinstance(entry, dict):
+            entry = {}
+            current[client_id] = entry
+        entry["access_token"] = data["access_token"]
+        if data.get("refresh_token"):
+            entry["refresh_token"] = data["refresh_token"]
+        return {"access_token": data["access_token"], "email": entry.get("email")}
+
+    return token_store.update(_mutate)
 
 
 def disconnect_client(client_id: str) -> None:
     """Remove stored OAuth tokens for the given browser client_id."""
-    tokens = token_store.load()
-    if client_id in tokens:
-        del tokens[client_id]
-        token_store.save(tokens)
+    token_store.update(lambda tokens: tokens.pop(client_id, None))

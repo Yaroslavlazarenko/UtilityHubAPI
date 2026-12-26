@@ -15,7 +15,11 @@ import yt_dlp
 from fastapi import HTTPException
 
 from app.config import settings
-from app.utils.url_safety import UnsafeURLError, validate_remote_url
+from app.utils.url_safety import (
+    DEFAULT_BROWSER_USER_AGENT,
+    UnsafeURLError,
+    fetch_url_with_safe_redirects,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +30,6 @@ BOT_CHECK_MARKERS = (
     "sign in to confirm",
     "confirm you’re not a bot",
     "confirm you're not a bot",
-)
-DEFAULT_BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 
@@ -276,12 +276,12 @@ async def fetch_timedtext_fallback(
             if not sub_url:
                 continue
             try:
-                validate_remote_url(sub_url, allow_private=settings.allow_private_network_urls)
-                sub_resp = await http_client.get(
+                _, sub_resp = await fetch_url_with_safe_redirects(
+                    http_client,
                     sub_url,
                     headers=headers,
+                    allow_private=settings.allow_private_network_urls,
                     timeout=30.0,
-                    follow_redirects=True,
                 )
                 if sub_resp.status_code == 200 and sub_resp.text.strip():
                     ext = fmt.get("ext") or ("vtt" if "WEBVTT" in sub_resp.text else "srv1")

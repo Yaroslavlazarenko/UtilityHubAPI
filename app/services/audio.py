@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 FATAL_STT_ERROR_CODES = frozenset({"quota_exceeded", "insufficient_funds", "auth_error"})
 DEFAULT_STT_MODEL = "scribe_v2_realtime"
 DEFAULT_SAMPLE_RATE = 16000
+FFMPEG_TIMEOUT_SECONDS = 120.0
 
 _default_elevenlabs_client: ElevenLabs | None = None
 
@@ -71,7 +72,12 @@ def build_realtime_options(
     return RealtimeAudioOptions(**kwargs)
 
 
-def load_and_convert_audio(audio_path: str, target_sample_rate: int = DEFAULT_SAMPLE_RATE) -> bytes:
+def load_and_convert_audio(
+    audio_path: str,
+    target_sample_rate: int = DEFAULT_SAMPLE_RATE,
+    *,
+    timeout: float = FFMPEG_TIMEOUT_SECONDS,
+) -> bytes:
     """Load an audio file and convert it to raw signed 16-bit mono PCM via ffmpeg."""
     if str(audio_path).lower().endswith(".pcm"):
         with open(audio_path, "rb") as handle:
@@ -90,8 +96,16 @@ def load_and_convert_audio(audio_path: str, target_sample_rate: int = DEFAULT_SA
         "s16le",
         "-",
     ]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    stdout, stderr = process.communicate()
-    if process.returncode != 0:
-        raise RuntimeError(f"FFmpeg error: {stderr.decode('utf-8', errors='replace')}")
-    return stdout
+    try:
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"FFmpeg conversion timed out after {timeout:.0f}s") from exc
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg error: {result.stderr.decode('utf-8', errors='replace')}")
+    return result.stdout

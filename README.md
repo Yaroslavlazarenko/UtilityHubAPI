@@ -12,7 +12,7 @@ A self-hosted FastAPI backend that bundles utility microservices behind a single
 | **Google Cloud Storage** | v4 signed PUT upload URLs, object existence checks, Gemini-ready file registration, optional startup cleanup, and size-bounded sliding-window eviction. |
 | **Google OAuth** | Per-browser OAuth2 authorization code flow with atomic private (`0600`) token storage and silent refresh. |
 | **Configuration Sharing** | Persistent share links, dynamically assembled live invite presets, key-bound revocable invites, and backend-managed markdown skills. |
-| **System** | Liveness probe (`/health`), on-demand & scheduled `yt-dlp` upgrades, and SSRF-protected remote MIME type detection. |
+| **System** | Liveness probe (`/health`) and SSRF-protected remote MIME type detection. |
 
 All optional integrations degrade gracefully when their credentials are omitted — the server still starts and serves the remaining endpoints.
 
@@ -34,7 +34,7 @@ app/
 │   ├── google_auth.py       # /auth/google/*
 │   ├── share.py             # /share/*
 │   ├── subtitles.py         # /list-subtitles, /get-subtitles
-│   ├── system.py            # /health, /update, /get-mime-type
+│   ├── system.py            # /health, /get-mime-type
 │   └── tts.py               # /tts/*
 ├── services/                # Business logic, external clients & persistence
 │   ├── audio.py             # ElevenLabs client & ffmpeg PCM conversion
@@ -42,8 +42,7 @@ app/
 │   ├── google_auth.py       # Google OAuth2 exchange/refresh & token store
 │   ├── share.py             # Share store, live invites & managed skill loader
 │   ├── subtitles.py         # yt-dlp runner, client fallbacks & timedtext fetch
-│   ├── tts.py               # Language/voice detection, normalization & voice cache
-│   └── updater.py           # Non-blocking yt-dlp updater task
+│   └── tts.py               # Language/voice detection, normalization & voice cache
 └── utils/                   # Cross-cutting utilities
     ├── storage.py           # Thread-safe atomic JSON file store (fsync + os.replace)
     ├── text.py              # VTT/SRT/JSON3/XML subtitle cleaning helpers
@@ -57,7 +56,6 @@ All endpoints require an API key via the `X-API-Key` header (preferred) or `api_
 | Area | Method & Path | Auth | Description |
 |---|---|---|---|
 | **System** | `GET /health` | Public | Liveness probe (`{"status": "ok"}`) |
-| | `POST /update` | API key | Upgrade `yt-dlp` via `pip` and restart if updated |
 | | `GET /get-mime-type?url=<url>` | API key | Detect remote file MIME type (SSRF-checked) |
 | **Subtitles** | `GET /list-subtitles?url=<url>` | API key | List manual and automatic subtitle languages |
 | | `GET /get-subtitles?url=<url>&lang=orig` | API key | Return cleaned plain-text subtitles |
@@ -129,7 +127,6 @@ pytest
 | `API_KEYS` | *(empty)* | Comma-separated valid API keys (`API_KEY` is also accepted). Requests fail with `403` when empty. |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed CORS origins. Credentials are enabled only when explicit origins are set. |
 | `ALLOW_PRIVATE_NETWORK_URLS` | `false` | Allow remote URL fetching to target private/loopback IP ranges (keep `false` in production). |
-| `ENABLE_AUTO_UPDATE` | `true` | Run `pip install -U yt-dlp` every 24 hours and restart on upgrade. |
 | `DATA_DIR` | `./data` | Directory for runtime JSON stores and managed skills. |
 | `COOKIES_PATH` | `./cookies.txt` | Optional Netscape `cookies.txt` copied per request for `yt-dlp`. |
 | `ELEVENLABS_API_KEY` | *(empty)* | ElevenLabs API key for `/transcribe` and `/ws/transcribe`. |
@@ -141,26 +138,17 @@ pytest
 | `BACKEND_URL` | `http://localhost:8000` | Public backend URL used for the Google OAuth callback URI. |
 | `GCS_BUCKET_NAME` | *(empty)* | Google Cloud Storage bucket name. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | *(empty)* | Path to GCP service account key JSON. |
-| `GCS_CLEAR_ON_STARTUP` | `true` | Wipe orphaned bucket objects on server startup. |
+| `GCS_CLEAR_ON_STARTUP` | `false` | Wipe orphaned bucket objects on server startup when set to `true`. |
 | `GCS_MAX_GENERAL_BYTES` | `104857600` | Max non-PDF GCS upload size (100 MB). |
 | `GCS_MAX_PDF_BYTES` | `52428800` | Max PDF GCS upload size (50 MB). |
 | `GCS_MAX_BUCKET_BYTES` | `4831838208` | Bucket eviction threshold (4.5 GB). |
 | `INVITE_PRESET_FILE` | `<DATA_DIR>/invite_preset.json` | Optional preset JSON path (see `invite_preset.example.json`). |
 | `MANAGED_SKILLS_DIR` | `<DATA_DIR>/skills` | Directory containing `*.md` managed skills. |
-| `DEFAULT_SERVICE_KEY` | *(empty)* | Default key injected into env-built live invite presets. |
 | `GATEWAY_BASE_URL` | *(empty)* | Provider gateway base URL for live model discovery and key-invite verification. |
-| `MCP_RELAY_URL` | *(empty)* | Optional MCP relay base URL for live invites. |
-| `UTILS_BASE_URL` | *(empty)* | Optional public tools backend URL for live invites. |
-| `EXA_API_KEY` / `EXA_MCP_URL` | *(empty)* | Optional Exa MCP server config for env-built invites. |
-| `E2B_API_KEY` / `E2B_MCP_URL` | *(empty)* | Optional E2B MCP server config for env-built invites. |
-| `SEARCH_MCP_URL` | *(empty)* | Optional search MCP server URL for env-built invites. |
-| `INVITE_PROVIDER_NAME` | `default` | Provider name matched when substituting personal keys. |
-| `INVITE_DEFAULT_MODELS` | *(empty)* | Fallback comma-separated model list for env-built invites. |
-| `INVITE_SELECTED_MODEL_ID` | *(empty)* | Optional default `selectedModelId` for env-built invites. |
-| `INVITE_TITLE_MODEL_ID` | *(empty)* | Optional default `titleModelId` for env-built invites. |
-| `INVITE_ALT_MODEL_ID` | *(empty)* | Optional default `altModelId` for env-built invites. |
+| `MCP_RELAY_URL` | *(empty)* | Optional MCP relay base URL for env-built fallback live invites. |
+| `UTILS_BASE_URL` | *(empty)* | Optional public tools backend URL for env-built fallback live invites. |
 | `CANONICAL_LIVE_TOKEN` | *(empty)* | Optional fixed token returned by `GET /share/live-token`. |
-| `LEGACY_LIVE_TOKENS` | *(empty)* | Comma-separated legacy tokens always treated as live invites. |
+| `LEGACY_LIVE_TOKENS` | *(empty)* | Optional comma-separated legacy tokens still treated as live invites. |
 
 ## Audio Streaming Guide (`WS /ws/transcribe`)
 
@@ -174,8 +162,9 @@ Connect with your API key in the `X-API-Key` header (preferred) or `?api_key=<ke
 ## Optional Integrations
 
 - **YouTube Cookies:** Export Netscape-format cookies from YouTube to `cookies.txt` and uncomment the volume mount in `compose.yml`. Cookies are copied into a per-request temp directory so concurrent requests do not race.
-- **Live Invite Preset:** Copy `invite_preset.example.json` to `data/invite_preset.json` and customize it with your own service URLs and keys. Place `*.md` files under `data/skills/` to expose them via `GET /share/managed-skills`.
-- **Google Cloud Storage:** Mount your service account key JSON (read-only) and set `GCS_BUCKET_NAME` and `GOOGLE_APPLICATION_CREDENTIALS`. Set `GCS_CLEAR_ON_STARTUP=false` if the bucket holds persistent objects.
+- **Live Invite Preset:** Copy `invite_preset.example.json` to `data/invite_preset.json` and customize it with your own service URLs and keys. Mark provider/MCP entries with `"useServiceKey": true` so personal key-bound invites substitute the caller's key (the flag is stripped from API responses). Place `*.md` files under `data/skills/` to expose them via `GET /share/managed-skills`.
+- **Google Cloud Storage:** Mount your service account key JSON (read-only) and set `GCS_BUCKET_NAME` and `GOOGLE_APPLICATION_CREDENTIALS`. Set `GCS_CLEAR_ON_STARTUP=true` only if you want startup to wipe orphaned objects in a dedicated ephemeral bucket.
+- **Updating `yt-dlp`:** Rebuild/redeploy the container image (e.g. `docker compose build --no-cache && docker compose up -d`) rather than mutating packages inside a running container.
 
 ## Security Notes
 

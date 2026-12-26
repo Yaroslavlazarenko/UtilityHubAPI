@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from app.config import settings
 from app.dependencies import get_http_client
 from app.main import app
-from app.services.subtitles import pick_downloaded_sub_file, resolve_orig_langs
+from app.services.subtitles import fetch_timedtext_fallback, pick_downloaded_sub_file, resolve_orig_langs
 from app.utils.text import clean_subtitles_to_text
 
 TEST_API_KEY = next(iter(settings.api_keys))
@@ -129,7 +129,7 @@ async def test_get_subtitles_uses_direct_timedtext_fallback_when_ytdlp_download_
     try:
         with (
             patch("app.routers.subtitles.validate_remote_url", side_effect=lambda url, **_: url),
-            patch("app.services.subtitles.validate_remote_url", side_effect=lambda url, **_: url),
+            patch("app.utils.url_safety.validate_remote_url", side_effect=lambda url, **_: url),
             patch("app.services.subtitles.extract_info_sync", return_value=(fake_info, "tv,web", False)),
             patch("app.services.subtitles.download_subs_sync", side_effect=RuntimeError("429 Too Many Requests")),
         ):
@@ -156,3 +156,78 @@ async def test_list_subtitles_rejects_private_ip():
             headers={"X-API-Key": TEST_API_KEY},
         )
     assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_get_subtitles_cleans_up_temp_dir_on_errors(tmp_path: Path):
+    created_dirs: list[Path] = []
+    real_mkdtemp = __import__("tempfile").mkdtemp
+
+    def _track_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(dir=str(tmp_path))
+        created_dirs.append(Path(path))
+        return path
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with (
+            patch("app.routers.subtitles.validate_remote_url", side_effect=lambda url, **_: url),
+            patch("app.routers.subtitles.tempfile.mkdtemp", side_effect=_track_mkdtemp),
+        ):
+            # 400: extract_info fails
+            with patch("app.services.subtitles.extract_info_sync", side_effect=RuntimeError("boom")):
+                r400 = await client.get(
+                    "/get-subtitles",
+                    params={"url": "https://youtu.be/test123"},
+                    headers={"X-API-Key": TEST_API_KEY},
+                )
+            assert r400.status_code == 400
+
+            # 502: bot verification blocked
+            with patch(
+                "app.services.subtitles.extract_info_sync",
+                return_value=({"subtitles": {}, "automatic_captions": {}}, "tv,web", True),
+            ):
+                r502 = await client.get(
+                    "/get-subtitles",
+                    params={"url": "https://youtu.be/test123"},
+                    headers={"X-API-Key": TEST_API_KEY},
+                )
+            assert r502.status_code == 502
+
+            # 404: no subtitles found
+            with patch(
+                "app.services.subtitles.extract_info_sync",
+                return_value=({"subtitles": {}, "automatic_captions": {}}, "tv,web", False),
+            ):
+                r404 = await client.get(
+                    "/get-subtitles",
+                    params={"url": "https://youtu.be/test123"},
+                    headers={"X-API-Key": TEST_API_KEY},
+                )
+            assert r404.status_code == 404
+
+    assert len(created_dirs) == 3
+    for d in created_dirs:
+        assert not d.exists(), f"Temp dir leaked: {d}"
+
+
+@pytest.mark.asyncio
+async def test_fetch_timedtext_fallback_blocks_redirect_to_private_ip(tmp_path: Path):
+    info = {
+        "automatic_captions": {
+            "en": [{"ext": "vtt", "url": "https://93.184.216.34/subs.vtt"}],
+        },
+        "subtitles": {},
+    }
+    requested_urls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1:8895/health"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        result = await fetch_timedtext_fallback(client, info, ["en"], str(tmp_path), None)
+
+    assert result is None
+    assert requested_urls == ["https://93.184.216.34/subs.vtt"]

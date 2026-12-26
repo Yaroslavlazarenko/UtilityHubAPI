@@ -30,6 +30,14 @@ from app.services.audio import (
 router = APIRouter(tags=["Audio Transcription"])
 logger = logging.getLogger(__name__)
 
+ALLOWED_AUDIO_SUFFIXES = frozenset({".webm", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".pcm", ".mp4"})
+
+
+def _sanitize_audio_suffix(filename: str | None) -> str:
+    """Restrict temp-file suffix to a small allowlist of known audio extensions."""
+    raw_suffix = Path(filename or "").suffix.lower()
+    return raw_suffix if raw_suffix in ALLOWED_AUDIO_SUFFIXES else ".webm"
+
 
 def _safe_unlink(path: str) -> None:
     try:
@@ -54,8 +62,8 @@ async def transcribe_audio_file(
     if len(file_bytes) > max_bytes:
         raise HTTPException(status_code=413, detail="Uploaded audio file exceeds the configured size limit.")
 
-    filename = file.filename or "audio.webm"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=Path(filename).suffix) as tmp:
+    suffix = _sanitize_audio_suffix(file.filename)
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(file_bytes)
         tmp_path = tmp.name
 
@@ -71,8 +79,6 @@ async def transcribe_audio_file(
             except Exception as exc:
                 yield f"data: {json.dumps({'error': f'Failed to process audio: {exc}'})}\n\n"
                 return
-            finally:
-                _safe_unlink(tmp_path)
 
             try:
                 connection = await client.speech_to_text.realtime.connect(
@@ -163,7 +169,11 @@ async def transcribe_audio_file(
                 except Exception:
                     pass
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    try:
+        return StreamingResponse(event_generator(), media_type="text/event-stream")
+    except BaseException:
+        _safe_unlink(tmp_path)
+        raise
 
 
 @router.websocket("/ws/transcribe")

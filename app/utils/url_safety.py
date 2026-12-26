@@ -8,6 +8,12 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+REDIRECT_STATUS_CODES = (301, 302, 303, 307, 308)
+DEFAULT_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
 
 class UnsafeURLError(ValueError):
     """Raised when a URL fails scheme or destination IP safety checks."""
@@ -46,7 +52,11 @@ def validate_remote_url(url: str, *, allow_private: bool = False) -> str:
         ip_obj = ipaddress.ip_address(host)
     except ValueError:
         try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(
+                host,
+                parsed.port or (443 if parsed.scheme == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
         except socket.gaierror as exc:
             raise UnsafeURLError(f"Could not resolve hostname: {host}") from exc
         if not infos:
@@ -60,6 +70,50 @@ def validate_remote_url(url: str, *, allow_private: bool = False) -> str:
             raise UnsafeURLError("Access to private or internal network addresses is not allowed.")
 
     return cleaned
+
+
+def _resolve_redirect_hop(
+    current_url: str,
+    response: httpx.Response,
+    *,
+    allow_private: bool,
+) -> str | None:
+    """Return a validated next URL if response is a redirect, else None."""
+    if response.status_code in REDIRECT_STATUS_CODES and "location" in response.headers:
+        next_url = urljoin(current_url, response.headers["location"])
+        return validate_remote_url(next_url, allow_private=allow_private)
+    return None
+
+
+async def fetch_url_with_safe_redirects(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    allow_private: bool = False,
+    max_redirects: int = 5,
+    timeout: float = 30.0,
+) -> tuple[str, httpx.Response]:
+    """Perform an HTTP request while validating every redirect hop against SSRF rules."""
+    current_url = validate_remote_url(url, allow_private=allow_private)
+    req_headers = headers or {}
+
+    for _ in range(max_redirects + 1):
+        response = await client.request(
+            method,
+            current_url,
+            headers=req_headers,
+            timeout=timeout,
+            follow_redirects=False,
+        )
+        next_url = _resolve_redirect_hop(current_url, response, allow_private=allow_private)
+        if next_url is not None:
+            current_url = next_url
+            continue
+        return current_url, response
+
+    raise UnsafeURLError("Too many redirects.")
 
 
 async def probe_remote_headers(
@@ -81,9 +135,9 @@ async def probe_remote_headers(
             timeout=timeout,
             follow_redirects=False,
         )
-        if response.status_code in (301, 302, 303, 307, 308) and "location" in response.headers:
-            next_url = urljoin(current_url, response.headers["location"])
-            current_url = validate_remote_url(next_url, allow_private=allow_private)
+        next_url = _resolve_redirect_hop(current_url, response, allow_private=allow_private)
+        if next_url is not None:
+            current_url = next_url
             continue
 
         if response.status_code in (405, 501):
@@ -94,16 +148,16 @@ async def probe_remote_headers(
                 timeout=timeout,
                 follow_redirects=False,
             ) as stream_response:
-                if stream_response.status_code in (301, 302, 303, 307, 308) and "location" in stream_response.headers:
-                    next_url = urljoin(current_url, stream_response.headers["location"])
-                    current_url = validate_remote_url(next_url, allow_private=allow_private)
+                next_url = _resolve_redirect_hop(current_url, stream_response, allow_private=allow_private)
+                if next_url is not None:
+                    current_url = next_url
                     continue
                 stream_response.raise_for_status()
                 mime_type = stream_response.headers.get("Content-Type", "unknown").split(";")[0].strip()
-                return url, mime_type
+                return current_url, mime_type
 
         response.raise_for_status()
         mime_type = response.headers.get("Content-Type", "unknown").split(";")[0].strip()
-        return url, mime_type
+        return current_url, mime_type
 
     raise UnsafeURLError("Too many redirects.")

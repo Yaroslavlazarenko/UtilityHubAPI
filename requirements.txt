@@ -1,5 +1,6 @@
 fastapi
 uvicorn
+python-dotenv
 yt-dlp[default]
 curl_cffi
 httpx

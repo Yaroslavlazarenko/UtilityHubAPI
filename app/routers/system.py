@@ -1,51 +1,24 @@
-"""System management endpoints: healthcheck, yt-dlp updates, and MIME type detection."""
+"""System management endpoints: healthcheck and MIME type detection."""
 
 from __future__ import annotations
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import settings
 from app.dependencies import get_http_client
 from app.security import verify_api_key
-from app.services.updater import restart_server, run_yt_dlp_update
-from app.utils.url_safety import UnsafeURLError, probe_remote_headers
+from app.utils.url_safety import DEFAULT_BROWSER_USER_AGENT, UnsafeURLError, probe_remote_headers
 
 router = APIRouter(tags=["System"])
 
-DEFAULT_PROBE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    )
-}
+DEFAULT_PROBE_HEADERS = {"User-Agent": DEFAULT_BROWSER_USER_AGENT}
 
 
 @router.get("/health")
 async def healthcheck():
     """Lightweight liveness probe."""
     return {"status": "ok"}
-
-
-@router.post("/update")
-async def update_yt_dlp(background_tasks: BackgroundTasks, api_key: str = Depends(verify_api_key)):
-    """Update yt-dlp to the latest version and restart the server if upgraded."""
-    try:
-        updated, logs = await run_yt_dlp_update()
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-    if updated:
-        background_tasks.add_task(restart_server)
-        message = "Updated successfully. Server will restart in 2 seconds."
-    else:
-        message = "Already up to date."
-
-    return {
-        "status": "success",
-        "message": message,
-        "logs": logs,
-    }
 
 
 @router.get("/get-mime-type")

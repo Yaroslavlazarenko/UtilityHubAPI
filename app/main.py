@@ -13,7 +13,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.routers import audio, gcs, google_auth, share, subtitles, system, tts
 from app.services.gcs import gcs_service
-from app.services.updater import auto_updater
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -21,18 +20,16 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Manage shared HTTP client pool and optional background tasks."""
+    """Manage shared HTTP client pool and optional startup tasks."""
     if not settings.api_keys:
         logger.warning(
             "No API_KEY/API_KEYS configured; all authenticated endpoints will reject requests with 403."
         )
 
     app.state.http_client = httpx.AsyncClient(timeout=30.0)
-    background_tasks: list[asyncio.Task] = [
-        asyncio.create_task(asyncio.to_thread(gcs_service.clear_bucket)),
-    ]
-    if settings.enable_auto_update:
-        background_tasks.append(asyncio.create_task(auto_updater()))
+    background_tasks: list[asyncio.Task] = []
+    if settings.gcs_clear_on_startup:
+        background_tasks.append(asyncio.create_task(asyncio.to_thread(gcs_service.clear_bucket)))
 
     try:
         yield

@@ -39,7 +39,6 @@ class GCSService:
     def __init__(self, bucket_name: str | None = None):
         self.bucket_name = settings.gcs_bucket_name if bucket_name is None else bucket_name
         self._client: storage.Client | None = None
-        self._known_files: set[str] = set()
         self._lock = threading.Lock()
         self._initialized = False
 
@@ -80,8 +79,6 @@ class GCSService:
 
             count = len(blobs)
             bucket.delete_blobs(blobs)
-            with self._lock:
-                self._known_files.clear()
             logger.info("GCS startup cleanup: deleted %d orphaned file(s) from '%s'", count, self.bucket_name)
         except Exception as exc:
             logger.error("GCS startup cleanup failed: %s", exc)
@@ -99,8 +96,6 @@ class GCSService:
         for blob in blobs:
             try:
                 blob.delete()
-                with self._lock:
-                    self._known_files.discard(blob.name)
                 total_size -= blob.size or 0
                 if total_size + new_file_size <= max_bytes:
                     break
@@ -127,8 +122,6 @@ class GCSService:
             method="PUT",
             content_type=content_type,
         )
-        with self._lock:
-            self._known_files.add(safe_name)
 
         return {
             "upload_url": upload_url,

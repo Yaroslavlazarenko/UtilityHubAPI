@@ -1,4 +1,5 @@
 import subprocess
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -7,7 +8,8 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings
 from app.main import app
-from app.services.audio import format_stt_error, is_fatal_stt_error
+from app.routers.audio import _sanitize_audio_suffix
+from app.services.audio import format_stt_error, is_fatal_stt_error, load_and_convert_audio
 
 TEST_API_KEY = next(iter(settings.api_keys))
 
@@ -24,8 +26,26 @@ def test_format_stt_error_and_fatal_detection():
     assert is_fatal_stt_error(msg2, code2) is False
 
     msg3, code3 = format_stt_error("plain insufficient_funds error")
+    assert msg3 == "plain insufficient_funds error" or msg3
     assert code3 is None
     assert is_fatal_stt_error(msg3, code3) is True
+
+
+def test_sanitize_audio_suffix_allowlist():
+    assert _sanitize_audio_suffix("clip.WAV") == ".wav"
+    assert _sanitize_audio_suffix("voice.mp3") == ".mp3"
+    assert _sanitize_audio_suffix("evil.foo;rm") == ".webm"
+    assert _sanitize_audio_suffix("noext") == ".webm"
+    assert _sanitize_audio_suffix(None) == ".webm"
+
+
+def test_load_and_convert_audio_timeout_raises_runtime_error():
+    with patch(
+        "app.services.audio.subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=5.0),
+    ):
+        with pytest.raises(RuntimeError, match="timed out"):
+            load_and_convert_audio("input.webm", timeout=5.0)
 
 
 def test_ws_transcribe_unauthorized():

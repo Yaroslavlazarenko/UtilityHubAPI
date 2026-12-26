@@ -27,55 +27,7 @@ shares_store = get_shares_store()
 
 
 def build_default_invite_preset() -> dict[str, Any]:
-    """Construct an invite preset strictly from environment variables (no hardcoded private defaults)."""
-    providers: list[dict[str, Any]] = []
-    if settings.gateway_base_url:
-        providers.append(
-            {
-                "name": settings.invite_provider_name,
-                "type": "gemini",
-                "baseUrl": settings.gateway_base_url,
-                "apiKey": settings.default_service_key,
-                "models": settings.invite_default_models,
-                "customHeaders": "",
-            }
-        )
-
-    mcp_servers: list[dict[str, Any]] = []
-    if settings.exa_mcp_url:
-        headers = {"x-api-key": settings.exa_api_key} if settings.exa_api_key else {}
-        mcp_servers.append(
-            {
-                "name": "exa",
-                "url": settings.exa_mcp_url,
-                "type": "http",
-                "headers": headers,
-                "enabled": True,
-            }
-        )
-    if settings.e2b_mcp_url:
-        headers = {"x-e2b-api-key": settings.e2b_api_key} if settings.e2b_api_key else {}
-        mcp_servers.append(
-            {
-                "name": "e2b",
-                "url": settings.e2b_mcp_url,
-                "type": "sse",
-                "headers": headers,
-                "enabled": True,
-            }
-        )
-    if settings.search_mcp_url:
-        headers = {"X-API-Key": settings.default_service_key} if settings.default_service_key else {}
-        mcp_servers.append(
-            {
-                "name": "search",
-                "url": settings.search_mcp_url,
-                "type": "sse",
-                "headers": headers,
-                "enabled": True,
-            }
-        )
-
+    """Construct a minimal env-backed invite preset when no invite_preset.json file exists."""
     preset: dict[str, Any] = {
         "version": 2,
         "app": "ai-web-client",
@@ -85,11 +37,11 @@ def build_default_invite_preset() -> dict[str, Any]:
         "useGcsBucket": False,
         "rawDocumentMode": False,
         "toolsBackendUrl": settings.utils_base_url,
-        "toolsApiKey": settings.default_service_key,
+        "toolsApiKey": "",
         "mcpProxyUrl": settings.mcp_relay_url,
-        "mcpApiKey": settings.default_service_key,
-        "providers": providers,
-        "mcpServers": mcp_servers,
+        "mcpApiKey": "",
+        "providers": [],
+        "mcpServers": [],
         "skills": [
             {
                 "id": "builtin-artifacts",
@@ -99,12 +51,18 @@ def build_default_invite_preset() -> dict[str, Any]:
             },
         ],
     }
-    if settings.invite_selected_model_id:
-        preset["selectedModelId"] = settings.invite_selected_model_id
-    if settings.invite_title_model_id:
-        preset["titleModelId"] = settings.invite_title_model_id
-    if settings.invite_alt_model_id:
-        preset["altModelId"] = settings.invite_alt_model_id
+    if settings.gateway_base_url:
+        preset["providers"].append(
+            {
+                "name": "default",
+                "type": "gemini",
+                "baseUrl": settings.gateway_base_url,
+                "apiKey": "",
+                "models": "",
+                "customHeaders": "",
+                "useServiceKey": True,
+            }
+        )
     return preset
 
 
@@ -150,41 +108,66 @@ async def fetch_live_gemini_models_with_status(
         return None, None
 
 
+def strip_preset_metadata(preset: dict[str, Any]) -> dict[str, Any]:
+    """Remove backend-only control flags (such as useServiceKey) before returning a preset to clients."""
+    for prov in preset.get("providers") or []:
+        if isinstance(prov, dict):
+            prov.pop("useServiceKey", None)
+    for srv in preset.get("mcpServers") or []:
+        if isinstance(srv, dict):
+            srv.pop("useServiceKey", None)
+    return preset
+
+
 def apply_service_key(preset: dict[str, Any], service_key: str) -> dict[str, Any]:
-    """Substitute a personal API key into the managed-service slots of a live invite preset."""
+    """Substitute a personal API key into preset entries flagged with useServiceKey.
+
+    For backward compatibility with existing preset JSON files that omit ``useServiceKey``,
+    any provider matching ``GATEWAY_BASE_URL`` and any provider/MCP header whose current value
+    equals the preset's shared ``toolsApiKey`` (or ``mcpApiKey``) is also updated.
+    """
     key = (service_key or "").strip()
     if not key:
         return preset
+
+    shared_keys = {
+        str(preset.get("toolsApiKey") or "").strip(),
+        str(preset.get("mcpApiKey") or "").strip(),
+    } - {""}
 
     preset["toolsApiKey"] = key
     preset["mcpApiKey"] = key
 
     gateway_base = settings.gateway_base_url.rstrip("/").lower()
-    provider_name = settings.invite_provider_name.strip().lower()
     for prov in preset.get("providers") or []:
         if not isinstance(prov, dict):
             continue
+        flag = prov.get("useServiceKey")
+        if flag is False:
+            continue
         base_url = str(prov.get("baseUrl") or "").strip().rstrip("/").lower()
-        prov_name = str(prov.get("name") or "").strip().lower()
-        if (gateway_base and base_url == gateway_base) or (provider_name and prov_name == provider_name):
+        current_key = str(prov.get("apiKey") or "").strip()
+        if (
+            flag is True
+            or (gateway_base and base_url == gateway_base)
+            or (current_key and current_key in shared_keys)
+        ):
             prov["apiKey"] = key
 
-    search_url = settings.search_mcp_url.rstrip("/").lower()
     for srv in preset.get("mcpServers") or []:
         if not isinstance(srv, dict):
             continue
-        srv_url = str(srv.get("url") or "").strip().rstrip("/").lower()
-        srv_name = str(srv.get("name") or "").strip().lower()
-        is_search_srv = (
-            srv_name == "search"
-            or (search_url and srv_url == search_url)
-            or "search-mcp" in srv_url
+        flag = srv.get("useServiceKey")
+        if flag is False:
+            continue
+        headers = srv.get("headers")
+        if not isinstance(headers, dict):
+            headers = {}
+        matches_shared_header = bool(
+            shared_keys and any(str(val or "").strip() in shared_keys for val in headers.values())
         )
-        if is_search_srv:
-            headers = srv.get("headers")
-            if not isinstance(headers, dict):
-                headers = {}
-                srv["headers"] = headers
+        if flag is True or matches_shared_header:
+            srv["headers"] = headers
             for hk in list(headers.keys()):
                 if hk.lower() == "x-api-key":
                     del headers[hk]
@@ -308,11 +291,11 @@ async def build_live_invite_config(
 
     managed_skills = load_managed_skills()
     preset["skills"] = merge_managed_skills(preset.get("skills") or [], managed_skills)
-    return preset
+    return strip_preset_metadata(preset)
 
 
 def generate_share_token(existing: dict[str, Any]) -> str:
-    """Generate a unique URL-safe share token that does not collide with existing or legacy tokens."""
+    """Generate a unique URL-safe share token that does not collide with existing tokens."""
     reserved = set(existing.keys()) | set(settings.legacy_live_tokens)
     for _ in range(32):
         tok = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:12]
@@ -332,45 +315,63 @@ def resolve_canonical_live_token(shares: dict[str, Any]) -> str:
 
 
 def create_share_entry(name: Optional[str], config: dict[str, Any], live: bool) -> dict[str, Any]:
-    """Create and persist a shared configuration snapshot."""
-    shares = shares_store.load()
-    token = generate_share_token(shares)
+    """Create and persist a shared configuration snapshot atomically."""
     is_live = bool(live or (config or {}).get("isLiveInvite"))
-    shares[token] = {
-        "name": name or "Preset",
-        "config": config,
-        "live": is_live,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    shares_store.save(shares)
-    return {"token": token, "live": is_live, "success": True}
+
+    def _mutate(shares: dict[str, Any]) -> dict[str, Any]:
+        token = generate_share_token(shares)
+        shares[token] = {
+            "name": name or "Preset",
+            "config": config,
+            "live": is_live,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return {"token": token, "live": is_live, "success": True}
+
+    return shares_store.update(_mutate)
 
 
 async def get_or_create_live_token(http_client: httpx.AsyncClient) -> dict[str, Any]:
     """Return the canonical live invite token, creating or marking it if absent."""
-    shares = shares_store.load()
-
     canonical = settings.canonical_live_token
-    if canonical and canonical in shares and isinstance(shares[canonical], dict):
-        if not shares[canonical].get("live"):
-            shares[canonical]["live"] = True
-            shares_store.save(shares)
-        return {"token": canonical, "success": True}
 
-    if not canonical:
-        for tok, entry in shares.items():
-            if isinstance(entry, dict) and entry.get("live") and not entry.get("service_key"):
-                return {"token": tok, "success": True}
+    def _check_existing(shares: dict[str, Any]) -> Optional[dict[str, Any]]:
+        if canonical and canonical in shares and isinstance(shares[canonical], dict):
+            if not shares[canonical].get("live"):
+                shares[canonical]["live"] = True
+            return {"token": canonical, "success": True}
+        if not canonical:
+            for tok, entry in shares.items():
+                if isinstance(entry, dict) and entry.get("live") and not entry.get("service_key"):
+                    return {"token": tok, "success": True}
+        return None
 
-    token = resolve_canonical_live_token(shares)
-    shares[token] = {
-        "name": "Master Preset",
-        "config": await build_live_invite_config(http_client),
-        "live": True,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    shares_store.save(shares)
-    return {"token": token, "success": True}
+    existing_result = shares_store.update(_check_existing)
+    if existing_result is not None:
+        return existing_result
+
+    # Build the live config outside the file lock to avoid blocking writers on network I/O.
+    built_config = await build_live_invite_config(http_client)
+
+    def _insert_if_missing(shares: dict[str, Any]) -> dict[str, Any]:
+        if canonical and canonical in shares and isinstance(shares[canonical], dict):
+            if not shares[canonical].get("live"):
+                shares[canonical]["live"] = True
+            return {"token": canonical, "success": True}
+        if not canonical:
+            for tok, entry in shares.items():
+                if isinstance(entry, dict) and entry.get("live") and not entry.get("service_key"):
+                    return {"token": tok, "success": True}
+        token = resolve_canonical_live_token(shares)
+        shares[token] = {
+            "name": "Master Preset",
+            "config": built_config,
+            "live": True,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return {"token": token, "success": True}
+
+    return shares_store.update(_insert_if_missing)
 
 
 def create_or_get_key_invite(
@@ -385,37 +386,37 @@ def create_or_get_key_invite(
         raise HTTPException(status_code=400, detail="api_key must not be empty")
     clean_label = (label or "").strip() or None
 
-    shares = shares_store.load()
-    matching_tokens = [
-        tok
-        for tok, entry in shares.items()
-        if isinstance(entry, dict) and entry.get("live") and entry.get("service_key") == clean_key
-    ]
+    def _mutate(shares: dict[str, Any]) -> dict[str, Any]:
+        matching_tokens = [
+            tok
+            for tok, entry in shares.items()
+            if isinstance(entry, dict) and entry.get("live") and entry.get("service_key") == clean_key
+        ]
 
-    if matching_tokens and not rotate:
-        tok = matching_tokens[0]
-        entry = shares[tok]
-        if clean_label and entry.get("label") != clean_label:
-            entry["label"] = clean_label
-            entry["name"] = f"Invite: {clean_label}"
-            shares_store.save(shares)
-        return {"token": tok, "live": True, "reused": True, "success": True}
+        if matching_tokens and not rotate:
+            tok = matching_tokens[0]
+            entry = shares[tok]
+            if clean_label and entry.get("label") != clean_label:
+                entry["label"] = clean_label
+                entry["name"] = f"Invite: {clean_label}"
+            return {"token": tok, "live": True, "reused": True, "success": True}
 
-    if matching_tokens and rotate:
-        for old_tok in matching_tokens:
-            shares.pop(old_tok, None)
+        if matching_tokens and rotate:
+            for old_tok in matching_tokens:
+                shares.pop(old_tok, None)
 
-    token = generate_share_token(shares)
-    shares[token] = {
-        "name": f"Invite: {clean_label}" if clean_label else "Personal Live Invite",
-        "label": clean_label,
-        "service_key": clean_key,
-        "config": {},
-        "live": True,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    shares_store.save(shares)
-    return {"token": token, "live": True, "reused": False, "success": True}
+        token = generate_share_token(shares)
+        shares[token] = {
+            "name": f"Invite: {clean_label}" if clean_label else "Personal Live Invite",
+            "label": clean_label,
+            "service_key": clean_key,
+            "config": {},
+            "live": True,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return {"token": token, "live": True, "reused": False, "success": True}
+
+    return shares_store.update(_mutate)
 
 
 async def retrieve_shared_config(http_client: httpx.AsyncClient, token: str) -> dict[str, Any]:

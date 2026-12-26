@@ -20,27 +20,20 @@
       "baseUrl": "https://gateway.example.com",
       "apiKey": "",
       "models": "gemini-smartest,gemini-smart,gemini-fast,gemini-fastest",
-      "customHeaders": ""
+      "customHeaders": "",
+      "useServiceKey": true
     }
   ],
   "mcpServers": [
     {
-      "name": "exa",
-      "url": "https://mcp.exa.ai/mcp",
-      "type": "http",
-      "headers": {
-        "x-api-key": ""
-      },
-      "enabled": true
-    },
-    {
-      "name": "search",
-      "url": "https://search-mcp.example.com/mcp/sse",
+      "name": "tool-server",
+      "url": "https://mcp.example.com/sse",
       "type": "sse",
       "headers": {
         "X-API-Key": ""
       },
-      "enabled": true
+      "enabled": true,
+      "useServiceKey": true
     }
   ],
   "skills": [

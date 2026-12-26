@@ -79,54 +79,64 @@ async def get_subtitles(
     """Download subtitles for a video and return them as cleaned plain text."""
     safe_url = _validate_video_url(url)
     temp_dir = tempfile.mkdtemp()
-    background_tasks.add_task(cleanup_temp_dir, temp_dir)
-    cookiefile = copy_cookies_if_present(temp_dir)
-
+    transferred_to_response = False
     try:
-        info, player_clients, saw_bot_check = await extract_info(safe_url, cookiefile)
-    except Exception as exc:
-        logger.exception("Failed to extract info")
-        raise HTTPException(status_code=400, detail=f"Failed to fetch video info: {exc!r}") from exc
+        cookiefile = copy_cookies_if_present(temp_dir)
 
-    check_is_live(info)
+        try:
+            info, player_clients, saw_bot_check = await extract_info(safe_url, cookiefile)
+        except Exception as exc:
+            logger.exception("Failed to extract info")
+            raise HTTPException(status_code=400, detail=f"Failed to fetch video info: {exc!r}") from exc
 
-    if not info.get("subtitles") and not info.get("automatic_captions") and saw_bot_check:
-        raise HTTPException(
-            status_code=502,
-            detail="YouTube blocked subtitle extraction (bot verification required; cookies.txt may need updating).",
+        check_is_live(info)
+
+        if not info.get("subtitles") and not info.get("automatic_captions") and saw_bot_check:
+            raise HTTPException(
+                status_code=502,
+                detail="YouTube blocked subtitle extraction (bot verification required; cookies.txt may need updating).",
+            )
+
+        if lang == "orig":
+            langs_list = resolve_orig_langs(info)
+        else:
+            langs_list = [part.strip() for part in lang.split(",") if part.strip()]
+            if not langs_list:
+                raise HTTPException(status_code=400, detail="Subtitle language cannot be empty.")
+
+        try:
+            await download_subs(
+                safe_url,
+                langs_list,
+                temp_dir,
+                player_clients=player_clients,
+                cookiefile=cookiefile if player_clients != "android_vr" else None,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Initial subtitle download failed for %s: %s. Trying direct timedtext fallback...",
+                langs_list,
+                exc,
+            )
+
+        chosen_file = pick_downloaded_sub_file(os.listdir(temp_dir), langs_list)
+        if not chosen_file:
+            chosen_file = await fetch_timedtext_fallback(http_client, info, langs_list, temp_dir, cookiefile)
+
+        if not chosen_file:
+            raise HTTPException(status_code=404, detail="No subtitles found.")
+
+        raw_file_path = os.path.join(temp_dir, chosen_file)
+        loop = asyncio.get_running_loop()
+        txt_file_path = await loop.run_in_executor(None, clean_subtitles_to_text, raw_file_path)
+
+        background_tasks.add_task(cleanup_temp_dir, temp_dir)
+        transferred_to_response = True
+        return FileResponse(
+            path=txt_file_path,
+            filename=os.path.basename(txt_file_path),
+            media_type="text/plain",
         )
-
-    if lang == "orig":
-        langs_list = resolve_orig_langs(info)
-    else:
-        langs_list = [part.strip() for part in lang.split(",") if part.strip()]
-        if not langs_list:
-            raise HTTPException(status_code=400, detail="Subtitle language cannot be empty.")
-
-    try:
-        await download_subs(
-            safe_url,
-            langs_list,
-            temp_dir,
-            player_clients=player_clients,
-            cookiefile=cookiefile if player_clients != "android_vr" else None,
-        )
-    except Exception as exc:
-        logger.warning("Initial subtitle download failed for %s: %s. Trying direct timedtext fallback...", langs_list, exc)
-
-    chosen_file = pick_downloaded_sub_file(os.listdir(temp_dir), langs_list)
-    if not chosen_file:
-        chosen_file = await fetch_timedtext_fallback(http_client, info, langs_list, temp_dir, cookiefile)
-
-    if not chosen_file:
-        raise HTTPException(status_code=404, detail="No subtitles found.")
-
-    raw_file_path = os.path.join(temp_dir, chosen_file)
-    loop = asyncio.get_running_loop()
-    txt_file_path = await loop.run_in_executor(None, clean_subtitles_to_text, raw_file_path)
-
-    return FileResponse(
-        path=txt_file_path,
-        filename=os.path.basename(txt_file_path),
-        media_type="text/plain",
-    )
+    finally:
+        if not transferred_to_response:
+            cleanup_temp_dir(temp_dir)

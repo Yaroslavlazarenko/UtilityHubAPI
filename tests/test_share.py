@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,21 +26,81 @@ def isolated_share(tmp_path: Path, monkeypatch):
     outside_file.write_text("TOP SECRET", encoding="utf-8")
     (skills_dir / "escape.md").symlink_to(outside_file)
 
+    preset_file = tmp_path / "invite_preset.json"
+    preset_file.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "app": "ai-web-client",
+                "name": "Live Invite Preset",
+                "isLiveInvite": True,
+                "syncManagedServices": True,
+                "toolsBackendUrl": "https://utils.example.com",
+                "toolsApiKey": "shared-default-key",
+                "mcpProxyUrl": "https://relay.example.com",
+                "mcpApiKey": "shared-default-key",
+                "providers": [
+                    {
+                        "name": "primary",
+                        "type": "gemini",
+                        "baseUrl": "https://gateway.example.com",
+                        "apiKey": "shared-default-key",
+                        "models": "",
+                        "customHeaders": "",
+                        "useServiceKey": True,
+                    }
+                ],
+                "mcpServers": [
+                    {
+                        "name": "flagged-tool",
+                        "url": "https://tool.example.com/sse",
+                        "type": "sse",
+                        "headers": {"X-API-Key": "other-default"},
+                        "enabled": True,
+                        "useServiceKey": True,
+                    },
+                    {
+                        "name": "vendor-tool",
+                        "url": "https://vendor.example.com/mcp",
+                        "type": "http",
+                        "headers": {"x-api-key": "vendor-own-key"},
+                        "enabled": True,
+                    },
+                    {
+                        "name": "shared-header-tool",
+                        "url": "https://legacy-tool.example.com/sse",
+                        "type": "sse",
+                        "headers": {"X-API-Key": "shared-default-key"},
+                        "enabled": True,
+                    },
+                ],
+                "skills": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
     test_settings = replace(
         settings,
         data_dir=tmp_path,
+        invite_preset_file=preset_file,
         managed_skills_dir=skills_dir,
         gateway_base_url="https://gateway.example.com",
         mcp_relay_url="https://relay.example.com",
         utils_base_url="https://utils.example.com",
-        search_mcp_url="https://search-mcp.example.com/mcp/sse",
-        invite_provider_name="uni",
-        default_service_key="default-key",
         canonical_live_token="",
     )
     monkeypatch.setattr(share_service, "settings", test_settings)
     monkeypatch.setattr(share_service, "shares_store", JsonFileStore(tmp_path / "shared_configs.json", private=True))
     return test_settings
+
+
+def test_build_default_invite_preset_has_no_vendor_servers(isolated_share):
+    preset = share_service.build_default_invite_preset()
+    assert preset["mcpServers"] == []
+    assert len(preset["providers"]) == 1
+    assert preset["providers"][0]["useServiceKey"] is True
+    assert preset["providers"][0]["apiKey"] == ""
 
 
 @pytest.mark.asyncio
@@ -120,7 +181,13 @@ async def test_key_invite_create_reuse_rotate_and_gateway_verify(isolated_share)
         assert cfg["mcpApiKey"] == "personal-key-1"
         assert cfg["providers"][0]["apiKey"] == "personal-key-1"
         assert cfg["providers"][0]["models"] == "gemini-live-a"
-        assert cfg["mcpServers"][0]["headers"]["X-API-Key"] == "personal-key-1"
+        assert "useServiceKey" not in cfg["providers"][0]
+
+        by_name = {srv["name"]: srv for srv in cfg["mcpServers"]}
+        assert by_name["flagged-tool"]["headers"]["X-API-Key"] == "personal-key-1"
+        assert "useServiceKey" not in by_name["flagged-tool"]
+        assert by_name["vendor-tool"]["headers"]["x-api-key"] == "vendor-own-key"
+        assert by_name["shared-header-tool"]["headers"]["X-API-Key"] == "personal-key-1"
 
         # Rotate token
         res3 = await client.post(
