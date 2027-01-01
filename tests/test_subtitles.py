@@ -231,3 +231,54 @@ async def test_fetch_timedtext_fallback_blocks_redirect_to_private_ip(tmp_path: 
 
     assert result is None
     assert requested_urls == ["https://93.184.216.34/subs.vtt"]
+
+
+@pytest.mark.asyncio
+async def test_list_subtitles_accepts_schemeless_youtube_urls():
+    seen_urls: list[str] = []
+
+    def _fake_validate(url: str, **_):
+        seen_urls.append(url)
+        return url
+
+    with (
+        patch("app.routers.subtitles.validate_remote_url", side_effect=_fake_validate),
+        patch(
+            "app.services.subtitles.extract_info_sync",
+            return_value=({"is_live": False, "subtitles": {}, "automatic_captions": {}}, "tv,web", False),
+        ),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for raw in (
+                "www.youtube.com/watch?v=c3UxtkifG0E",
+                "youtube.com/watch?v=c3UxtkifG0E",
+                "youtu.be/c3UxtkifG0E",
+                "//www.youtube.com/watch?v=c3UxtkifG0E",
+            ):
+                res = await client.get(
+                    "/list-subtitles",
+                    params={"url": raw},
+                    headers={"X-API-Key": TEST_API_KEY},
+                )
+                assert res.status_code == 200, (raw, res.text)
+
+    assert seen_urls == [
+        "https://www.youtube.com/watch?v=c3UxtkifG0E",
+        "https://youtube.com/watch?v=c3UxtkifG0E",
+        "https://youtu.be/c3UxtkifG0E",
+        "https://www.youtube.com/watch?v=c3UxtkifG0E",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_subtitles_still_rejects_non_http_and_invalid_urls():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        for bad in ("file:///etc/passwd", "ftp://youtube.com/watch?v=abc", "foo.bar:payload", "not a url"):
+            res = await client.get(
+                "/list-subtitles",
+                params={"url": bad},
+                headers={"X-API-Key": TEST_API_KEY},
+            )
+            assert res.status_code == 400, (bad, res.text)

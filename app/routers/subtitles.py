@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import tempfile
 
 import httpx
@@ -30,10 +31,22 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Subtitles"])
 
+_SCHEMELESS_HOST_RE = re.compile(r"^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?::\d+)?(?:[/?#]|$)")
+
+
+def _normalize_video_url(url: str) -> str:
+    cleaned = (url or "").strip()
+    if cleaned.startswith("//"):
+        return f"https:{cleaned}"
+    if "://" not in cleaned and _SCHEMELESS_HOST_RE.match(cleaned):
+        return f"https://{cleaned}"
+    return cleaned
+
 
 def _validate_video_url(url: str) -> str:
+    normalized = _normalize_video_url(url)
     try:
-        return validate_remote_url(url, allow_private=settings.allow_private_network_urls)
+        return validate_remote_url(normalized, allow_private=settings.allow_private_network_urls)
     except UnsafeURLError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
