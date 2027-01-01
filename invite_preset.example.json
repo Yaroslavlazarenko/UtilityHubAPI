@@ -27,8 +27,8 @@
   "mcpServers": [
     {
       "name": "tool-server",
-      "url": "https://mcp.example.com/sse",
-      "type": "sse",
+      "url": "https://mcp.example.com/mcp",
+      "type": "http",
       "headers": {
         "X-API-Key": ""
       },
